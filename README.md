@@ -1,0 +1,348 @@
+# Chef Vault Auth Plugin
+
+A Vault/OpenBao authentication plugin that enables authentication using Chef client's rsa key.
+
+## Usage
+
+### Authentication Workflow
+
+The Chef Vault Auth Plugin uses a **challenge-response authentication** mechanism based on RSA signatures.
+
+### Policy Mapping
+
+The Chef Vault Auth Plugin derives Vault policies directly from the node's roles in Chef.
+
+### How it works
+
+- During authentication, the plugin queries the Chef Server for the node's metadata
+- The node's **run list / roles** are extracted
+- Each Chef role is mapped to a Vault policy with the same name
+
+### Mapping Rule
+
+Chef Role → Vault Policy
+
+### Example
+
+If a node has the following run list in Chef:
+
+```json
+{
+  "run_list": [
+    "role[web]",
+    "role[monitoring]"
+  ]
+}
+````
+
+Then the resulting Vault token will include:
+
+```json
+"policies": ["default", "web", "monitoring"]
+```
+
+### Important Notes
+
+* Only `role[...]` entries are used for mapping (recipes are ignored)
+* Policy names in Vault must match Chef role names
+* Missing policies in Vault may result in limited or no access
+* Chef roles act as the **source of truth** for Vault authorization
+
+## Step-by-Step Process
+
+**1. Request a Challenge**
+
+Your client initiates authentication by requesting a challenge from Vault/OpenBao:
+
+```http
+POST /v1/auth/chef/challenge
+{
+  "client_name": "01.vault.east.local"
+}
+```
+
+The server responds with:
+
+```json
+{
+  "data": {
+    "challenge_id": "abc123...",
+    "nonce": "xyz789...",
+    "timestamp": 1234567890,
+    "method": "POST",
+    "path": "/v1/auth/chef/login"
+  }
+}
+```
+
+**2. Construct the Signing String**
+
+Build a string to sign by joining these components with newlines:
+
+```
+CLIENT_NAME\n
+CHALLENGE_ID\n
+NONCE\n
+TIMESTAMP\n
+METHOD\n
+PATH
+```
+
+Example:
+```
+01.vault.east.local
+abc123xyz
+nonce789
+1234567890
+POST
+/v1/auth/chef/login
+```
+
+**3. Sign the String**
+
+Using your Chef client's private key, sign the string with RSA-SHA256 (PKCS#1 v1.5 padding) and encode the result in base64:
+
+```python
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+import base64
+
+private_key = serialization.load_pem_private_key(open("client.pem", "rb").read(), password=None)
+
+signature = private_key.sign(
+    string_to_sign.encode(),
+    padding.PKCS1v15(),
+    hashes.SHA256(),
+)
+
+signature_b64 = base64.b64encode(signature).decode()
+```
+
+**4. Submit Login Request**
+
+Send the signed response back to Vault/OpenBao:
+
+```http
+POST /v1/auth/chef/login
+{
+  "client_name": "01.vault.east.local",
+  "challenge_id": "abc123xyz",
+  "signature": "base64-encoded-signature..."
+}
+```
+
+**5. Receive Auth Token**
+
+Upon successful verification, Vault returns an auth token with detailed information:
+
+```python
+{
+    'auth': {
+        'accessor': 'mKqIvyJUlmPmrrt82NgnxxC5',
+        'client_token': 's.H8D5869YWc4qL0HJdiPziEx3',
+        'entity_id': '',
+        'lease_duration': 3600,
+        'metadata': {'client_name': '01.vault.east.local'},
+        'mfa_requirement': None,
+        'num_uses': 0,
+        'orphan': True,
+        'policies': ['default', 'vault'],
+        'renewable': False,
+        'token_policies': ['default', 'vault'],
+        'token_type': 'service'
+    },
+    'data': None,
+    'lease_duration': 0,
+    'lease_id': '',
+    'renewable': False,
+    'request_id': 'e2db2f96-5c72-a8d1-7a1c-210129a1f108',
+    'warnings': ['TTL of "768h" exceeded the effective max_ttl of "1h"; TTL value is capped accordingly'],
+    'wrap_info': None
+}
+```
+
+**Key Response Fields:**
+
+- `client_token`: The auth token to use for subsequent Vault API calls
+- `policies`: List of policies attached to this token (`default`, `vault`, or custom policies)
+- `lease_duration`: Token TTL in seconds (3600 = 1 hour)
+- `metadata`: Contains the authenticated `client_name`
+- `accessor`: Token accessor for use in audit logs
+- `token_type`: Always `service` for this auth method
+- `orphan`: Token is not tied to a parent token
+- `renewable`: Indicates if token can be renewed (false by default)
+
+### Python Example
+
+Here's a complete Python client implementation:
+
+```python
+import requests
+import base64
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+VAULT_ADDR = "https://127.0.0.1:8200"
+MOUNT = "auth/chef"
+CLIENT_NAME = "01.vault.east.local"
+PRIVATE_KEY_PATH = "/etc/cinc/client.pem"
+
+def load_private_key(path):
+    """Load Chef client private key"""
+    with open(path, "rb") as f:
+        return serialization.load_pem_private_key(f.read(), password=None)
+
+def get_challenge():
+    """Step 1: Request challenge from Vault"""
+    r = requests.post(
+        f"{VAULT_ADDR}/v1/{MOUNT}/challenge",
+        json={"client_name": CLIENT_NAME},
+        verify=False  # For testing only
+    )
+    r.raise_for_status()
+    return r.json()["data"]
+
+def sign_string(private_key, message: str) -> str:
+    """Step 3: Sign the challenge string"""
+    sig = private_key.sign(
+        message.encode(),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+    return base64.b64encode(sig).decode()
+
+def login(challenge, signature):
+    """Step 4: Submit signed challenge for login"""
+    payload = {
+        "client_name": CLIENT_NAME,
+        "challenge_id": challenge["challenge_id"],
+        "signature": signature,
+    }
+    
+    r = requests.post(
+        f"{VAULT_ADDR}/v1/{MOUNT}/login",
+        json=payload,
+        verify=False  # For testing only
+    )
+    r.raise_for_status()
+    return r.json()
+
+if __name__ == "__main__":
+    # Load the private key
+    key = load_private_key(PRIVATE_KEY_PATH)
+    
+    # Step 1: Get challenge
+    challenge = get_challenge()
+    
+    # Step 2: Build string to sign
+    string_to_sign = "\n".join([
+        CLIENT_NAME,
+        challenge["challenge_id"],
+        challenge["nonce"],
+        str(challenge["timestamp"]),
+        challenge["method"],
+        challenge["path"],
+    ])
+    
+    # Step 3: Sign the string
+    signature = sign_string(key, string_to_sign)
+    
+    # Step 4: Submit login
+    auth_response = login(challenge, signature)
+    
+    # Extract auth details
+    auth = auth_response['auth']
+    print(f"✓ Authentication successful!")
+    print(f"  Token: {auth['client_token']}")
+    print(f"  Policies: {', '.join(auth['token_policies'])}")
+    print(f"  TTL: {auth['lease_duration']}s ({auth['lease_duration'] // 3600}h)")
+    print(f"  Accessor: {auth['accessor']}")
+    print(f"  Client: {auth['metadata']['client_name']}")
+    
+    # Use the token for subsequent API calls
+    vault_token = auth['client_token']
+    # requests.get(f"{VAULT_ADDR}/v1/secret/data/my-secret", headers={"X-Vault-Token": vault_token})
+```
+
+
+### Security Notes
+
+- The challenge is **time-limited** (typically 5 minutes)
+- Each challenge can only be used **once**
+- The signature proves you possess the private key without ever sending it
+- The timestamp in the signature string prevents replay attacks
+- Always use HTTPS/TLS for Vault communication
+
+## Installation
+
+### Prerequisites
+
+- Vault or OpenBao instance (v1.12+)
+- Chef/Cinc Server with API access
+- A Chef client identity for OpenBao/Vault to use
+
+### Build the Plugin
+
+```bash
+go build -o chef-auth-plugin
+```
+
+### Expected configs in Vault/OpenBao
+1. You should define `plugin_directory` in config.
+
+### Enable the Plugin in Vault/OpenBao
+
+1. Copy the binary to your Vault plugins directory:
+
+```bash
+cp chef-auth-plugin /vault/plugins/
+chmod +x /vault/plugins/chef-auth-plugin
+```
+
+2. Register the plugin with Vault:
+
+```bash
+vault plugin register \
+  -sha256="$(sha256sum /vault/plugins/chef-auth-plugin | cut -d' ' -f1)" \
+  auth chef-auth-plugin
+```
+
+3. Enable the auth method:
+
+```bash
+vault auth enable -path=chef chef-auth-plugin
+```
+
+Or with OpenBao:
+
+```bash
+bao auth enable -path=chef chef-auth-plugin
+```
+
+## Configuration
+
+### Configure Chef Server Connection
+
+```bash
+vault write auth/chef/config \
+    chef_url="https://cinc.east.local" \
+    chef_org="chef" \
+    client_name="openbao" \
+    key_path="/etc/openbao/openbao.key"
+```
+
+**Parameters:**
+
+- `chef_url`: URL to your Chef/Cinc Server (e.g., `https://chef.example.com`)
+- `chef_org`: Organization name on the Chef Server
+- `client_name`: The Chef client identity that OpenBao/Vault will use to authenticate
+- `key_path`: Path to the private key file for the Chef client (must be readable by the Vault/OpenBao process)
+
+### Set Up Chef ACLs
+
+The Chef client used by Vault/OpenBao needs appropriate permissions. Grant it access to read clients and containers:
+
+```bash
+knife acl grant containers read openbao
+knife acl grant clients read openbao
+```
