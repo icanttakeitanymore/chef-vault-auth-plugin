@@ -452,3 +452,11 @@ The Chef client used by Vault/OpenBao needs appropriate permissions. Grant it ac
 knife acl grant containers read openbao
 knife acl grant clients read openbao
 ```
+
+
+### Chef Helper example
+
+Somewhere here: https://github.com/icanttakeitanymore/openbao/blob/master/libraries/helper.rb, look for 
+`
+    def chef_vault_auth(key_path)
+`
