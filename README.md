@@ -319,6 +319,112 @@ Or with OpenBao:
 bao auth enable -path=chef chef-auth-plugin
 ```
 
+## Last Login Storage
+
+The Chef Vault Auth Plugin automatically stores the last 10 login attempts for each client, including timestamps, challenge IDs, success/failure status, and error details. This feature helps with auditing, monitoring user access patterns, and troubleshooting authentication issues.
+
+### Retrieving Last Login Information
+
+To check the recent login history for a client:
+
+```http
+GET /v1/auth/chef/lastlogin/{client_name}
+```
+
+**Example Response:**
+
+```json
+{
+  "data": {
+    "client_name": "01.vault.east.local",
+    "logins": [
+      {
+        "login_at": 1640995200,
+        "challenge_id": "abc123xyz...",
+        "success": true
+      },
+      {
+        "login_at": 1640995100,
+        "success": false,
+        "error_type": "signature_verification_failed",
+        "error_msg": "Signature verification failed"
+      },
+      {
+        "login_at": 1640995000,
+        "success": false,
+        "error_type": "challenge_expired",
+        "error_msg": "Challenge has expired"
+      }
+    ]
+  }
+}
+```
+
+**Response Fields:**
+
+- `client_name`: The Chef client name
+- `logins`: Array of login records (maximum 10, most recent first)
+
+**Login Record Fields:**
+
+- `login_at`: Unix timestamp of the login attempt
+- `challenge_id`: The challenge ID used (only present for successful logins)
+- `success`: Boolean indicating if the login was successful
+- `error_type`: Error category (only present for failed logins)
+- `error_msg`: Detailed error message (only present for failed logins)
+
+**Error Types:**
+
+- `challenge_not_found`: Challenge ID not found or storage error
+- `challenge_decode_failed`: Failed to decode stored challenge data
+- `challenge_expired`: Challenge has expired
+- `clock_skew`: Clock skew detected between client and server
+- `client_mismatch`: Client name does not match challenge
+- `path_method_mismatch`: Request path or method does not match challenge
+- `signature_decode_failed`: Failed to decode base64 signature
+- `chef_key_fetch_failed`: Failed to fetch Chef public key
+- `signature_verification_failed`: Signature verification failed
+- `chef_roles_fetch_failed`: Failed to fetch Chef roles
+- `no_valid_policies`: No valid policies found for client roles
+
+If no login history has been recorded for the client, the response will be:
+
+```json
+{
+  "data": {
+    "message": "No login history found for client"
+  }
+}
+```
+
+### Listing All Clients with Login History
+
+To get a list of all clients that have login history:
+
+```http
+LIST /v1/auth/chef/lastlogins
+```
+
+**Example Response:**
+
+```json
+{
+  "data": {
+    "keys": [
+      "01.vault.east.local",
+      "web-server-01.example.com",
+      "db-server-02.example.com"
+    ]
+  }
+}
+```
+
+**Response Fields:**
+
+- `keys`: Array of client names that have login history stored
+
+This endpoint is useful for administrators to see which clients have attempted authentication and may need monitoring or troubleshooting.
+
 ## Configuration
 
 ### Configure Chef Server Connection

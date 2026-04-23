@@ -9,6 +9,13 @@ import (
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
+func abs(x int64) int64 {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
 // Factory creates a new instance of the Chef auth backend
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
 	b := &backend{}
@@ -22,9 +29,11 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 		Help: "Chef auth backend allows authentication using Chef client signatures.",
 
 		Paths: []*framework.Path{
-			pathConfig(b),    // Manage Chef API URL, Org, and Private Key
-			pathChallenge(b), // Get a one-time nonce/challenge
-			pathLogin(b),     // Submit signature and get Vault token
+			pathConfig(b),         // Manage Chef API URL, Org, and Private Key
+			pathChallenge(b),      // Get a one-time nonce/challenge
+			pathLogin(b),          // Submit signature and get Vault token
+			pathLastLogin(b),      // Retrieve last login information for a specific client
+			pathLastLoginsList(b), // List all clients with login history
 		},
 		PathsSpecial: &logical.Paths{
 			Unauthenticated: []string{"login*", "challenge"},
@@ -108,9 +117,29 @@ func pathLogin(b *backend) *framework.Path {
 	}
 }
 
-func abs(x int64) int64 {
-	if x < 0 {
-		return -x
+func pathLastLogin(b *backend) *framework.Path {
+	return &framework.Path{
+		Pattern: "lastlogin/(?P<client_name>[^/]+)",
+
+		Fields: map[string]*framework.FieldSchema{
+			"client_name": {
+				Type:        framework.TypeString,
+				Description: "The Chef client name to retrieve last login info for",
+			},
+		},
+
+		Callbacks: map[logical.Operation]framework.OperationFunc{
+			logical.ReadOperation: b.handleLastLogin,
+		},
 	}
-	return x
+}
+
+func pathLastLoginsList(b *backend) *framework.Path {
+	return &framework.Path{
+		Pattern: "lastlogins/?$",
+
+		Callbacks: map[logical.Operation]framework.OperationFunc{
+			logical.ListOperation: b.handleLastLoginsList,
+		},
+	}
 }
