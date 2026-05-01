@@ -48,6 +48,69 @@ Then the resulting Vault token will include:
 * Missing policies in Vault may result in limited or no access
 * Chef roles act as the **source of truth** for Vault authorization
 
+## Token TTL Configuration
+
+The plugin supports configurable token lifetimes for issued authentication tokens:
+
+### Configuration Parameters
+
+- `token_ttl` - Default TTL for issued tokens (default: "1h")
+- `token_max_ttl` - Maximum allowed TTL for tokens (default: "24h")
+
+### Examples
+
+Set default token TTL to 30 minutes:
+```bash
+vault write auth/chef/config token_ttl=30m
+```
+
+Set maximum token TTL to 8 hours:
+```bash
+vault write auth/chef/config token_max_ttl=8h
+```
+
+Configure both:
+```bash
+vault write auth/chef/config token_ttl=1h token_max_ttl=12h
+```
+
+### Supported Duration Formats
+
+TTL values support Go duration format:
+- `30s` - 30 seconds
+- `5m` - 5 minutes  
+- `1h` - 1 hour
+- `24h` - 24 hours
+- `168h` - 1 week
+
+### Token Renewal
+
+Tokens issued by this plugin are renewable within their maximum TTL limits.
+
+## Resilience and Connection Handling
+
+This plugin has been refactored to handle intermittent connection failures and TLS state changes that can occur in Vault/OpenBao clusters:
+
+### Client Factory Pattern
+- Vault API clients are created fresh on-demand, never cached as persistent singletons
+- Chef API clients are recreated for each request to avoid stale connections
+- No long-lived HTTP clients or transports are stored in backend state
+
+### Retry Logic
+- Automatic retry with exponential backoff for connection errors
+- Retries on: EOF, connection reset, TLS handshake failures, "internal error"
+- Up to 3 retry attempts with 100ms to 1s backoff intervals
+
+### Error Detection
+- Intelligent detection of retryable vs non-retryable errors
+- Network and TLS-related errors trigger retries
+- Non-retryable errors (auth failures, invalid data) fail immediately
+
+### Stateless Backend
+- Backend remains stateless regarding external connections
+- No persistent client state that could become stale after cluster changes
+- Compatible with Vault plugin multiplexing and TLS provider patterns
+
 ## Step-by-Step Process
 
 **1. Request a Challenge**
@@ -434,7 +497,9 @@ vault write auth/chef/config \
     chef_url="https://cinc.east.local" \
     chef_org="chef" \
     client_name="openbao" \
-    key_path="/etc/openbao/openbao.key"
+    key_path="/etc/openbao/openbao.key" \
+    token_ttl="1h" \
+    token_max_ttl="24h"
 ```
 
 **Parameters:**
@@ -443,6 +508,8 @@ vault write auth/chef/config \
 - `chef_org`: Organization name on the Chef Server
 - `client_name`: The Chef client identity that OpenBao/Vault will use to authenticate
 - `key_path`: Path to the private key file for the Chef client (must be readable by the Vault/OpenBao process)
+- `token_ttl`: Default TTL for issued tokens (default: "1h")
+- `token_max_ttl`: Maximum allowed TTL for tokens (default: "24h")
 
 ### Set Up Chef ACLs
 

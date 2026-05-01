@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
@@ -14,10 +15,31 @@ import (
 
 func (b *backend) handleConfigWrite(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
 	cfg := &config{
-		ChefURL:    data.Get("chef_url").(string),
-		ChefOrg:    data.Get("chef_org").(string),
-		ClientName: data.Get("client_name").(string),
-		KeyPath:    data.Get("key_path").(string),
+		ChefURL:     data.Get("chef_url").(string),
+		ChefOrg:     data.Get("chef_org").(string),
+		ClientName:  data.Get("client_name").(string),
+		KeyPath:     data.Get("key_path").(string),
+		TokenTTL:    data.Get("token_ttl").(string),
+		TokenMaxTTL: data.Get("token_max_ttl").(string),
+	}
+
+	// Parse TTLs
+	tokenTTL := time.Hour // default 1 hour
+	if cfg.TokenTTL != "" {
+		var err error
+		tokenTTL, err = time.ParseDuration(cfg.TokenTTL)
+		if err != nil {
+			return logical.ErrorResponse("invalid token_ttl: %s", err), nil
+		}
+	}
+
+	tokenMaxTTL := 24 * time.Hour // default 24 hours
+	if cfg.TokenMaxTTL != "" {
+		var err error
+		tokenMaxTTL, err = time.ParseDuration(cfg.TokenMaxTTL)
+		if err != nil {
+			return logical.ErrorResponse("invalid token_max_ttl: %s", err), nil
+		}
 	}
 
 	// Verify that we can read the key from file
@@ -40,6 +62,8 @@ func (b *backend) handleConfigWrite(ctx context.Context, req *logical.Request, d
 	b.chefOrg = cfg.ChefOrg
 	b.client = cfg.ClientName
 	b.privKey = privKey
+	b.tokenTTL = tokenTTL
+	b.tokenMaxTTL = tokenMaxTTL
 
 	return nil, nil
 }
@@ -57,10 +81,12 @@ func (b *backend) handleConfigRead(ctx context.Context, req *logical.Request, da
 
 	return &logical.Response{
 		Data: map[string]interface{}{
-			"chef_url":    cfg.ChefURL,
-			"chef_org":    cfg.ChefOrg,
-			"client_name": cfg.ClientName,
-			"key_path":    cfg.KeyPath,
+			"chef_url":      cfg.ChefURL,
+			"chef_org":      cfg.ChefOrg,
+			"client_name":   cfg.ClientName,
+			"key_path":      cfg.KeyPath,
+			"token_ttl":     cfg.TokenTTL,
+			"token_max_ttl": cfg.TokenMaxTTL,
 		},
 	}, nil
 }
@@ -110,10 +136,29 @@ func (b *backend) ensureConfig(ctx context.Context, s logical.Storage) error {
 		return err
 	}
 
+	// Parse TTLs with defaults
+	tokenTTL := time.Hour // default 1 hour
+	if cfg.TokenTTL != "" {
+		tokenTTL, err = time.ParseDuration(cfg.TokenTTL)
+		if err != nil {
+			return fmt.Errorf("invalid token_ttl in config: %s", err)
+		}
+	}
+
+	tokenMaxTTL := 24 * time.Hour // default 24 hours
+	if cfg.TokenMaxTTL != "" {
+		tokenMaxTTL, err = time.ParseDuration(cfg.TokenMaxTTL)
+		if err != nil {
+			return fmt.Errorf("invalid token_max_ttl in config: %s", err)
+		}
+	}
+
 	b.chefURL = cfg.ChefURL
 	b.chefOrg = cfg.ChefOrg
 	b.client = cfg.ClientName
 	b.privKey = privKey
+	b.tokenTTL = tokenTTL
+	b.tokenMaxTTL = tokenMaxTTL
 	b.Logger().Info("config ensured")
 	return nil
 }

@@ -195,8 +195,12 @@ func (b *backend) handleLogin(ctx context.Context, req *logical.Request, data *f
 			Metadata: map[string]string{
 				"client_name": clientName,
 			},
-			DisplayName:    "chef-" + clientName,
-			ExplicitMaxTTL: time.Hour,
+			DisplayName: "chef-" + clientName,
+			LeaseOptions: logical.LeaseOptions{
+				TTL:       b.tokenTTL,
+				MaxTTL:    b.tokenMaxTTL,
+				Renewable: true,
+			},
 		},
 	}, nil
 }
